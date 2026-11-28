@@ -1,4 +1,3 @@
-
 name: Automated Code Quality Report
 
 on:
@@ -22,17 +21,14 @@ concurrency:
 
 jobs:
   code-quality:
-    name: Build, SonarQube, PDF and Email
-    runs-on: [self-hosted, Windows, X64]
-
+    name: Build, SonarQube, PDF and email
+    runs-on: ubuntu-latest
     steps:
-      # 1. Checkout repository
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
 
-      # 2. Setup Java 17
       - name: Set up Java
         uses: actions/setup-java@v4
         with:
@@ -40,74 +36,36 @@ jobs:
           java-version: "17"
           cache: maven
 
-      # 3. Setup Python
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
 
-      # 4. Install PDF and email dependencies
       - name: Install PDF/email dependencies
-        shell: pwsh
-        run: |
-          python -m pip install --upgrade pip
-          python -m pip install reportlab requests
+        run: python -m pip install --upgrade pip reportlab requests
 
-      # 5. Build, test and SonarQube analysis
       - name: Build, test and run SonarQube analysis
         id: analysis
         env:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
           SONAR_HOST_URL: ${{ vars.SONAR_HOST_URL }}
           SONAR_PROJECT_KEY: ${{ vars.SONAR_PROJECT_KEY }}
-        shell: pwsh
+        shell: bash
         run: |
-          $result = 1
-
-          try {
-            if ([string]::IsNullOrWhiteSpace($env:SONAR_TOKEN)) {
-              throw "SONAR_TOKEN is missing"
-            }
-
-            if ([string]::IsNullOrWhiteSpace($env:SONAR_HOST_URL)) {
-              throw "SONAR_HOST_URL is missing"
-            }
-
-            if ([string]::IsNullOrWhiteSpace($env:SONAR_PROJECT_KEY)) {
-              throw "SONAR_PROJECT_KEY is missing"
-            }
-
-            Write-Host "Starting Maven build and SonarQube analysis..."
-
-            & mvn -B -ntp clean verify `
-              org.sonarsource.scanner.maven:sonar-maven-plugin:5.1.0.4751:sonar `
-              "-Dsonar.host.url=$env:SONAR_HOST_URL" `
-              "-Dsonar.projectKey=$env:SONAR_PROJECT_KEY" `
-              "-Dsonar.qualitygate.wait=true"
-
-            $result = $LASTEXITCODE
-
-          }
-          catch {
-            Write-Host "Analysis error: $_"
-            $result = 1
-          }
-
-          Write-Host "Maven exit code: $result"
-
-          "exit_code=$result" |
-            Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-
-          "MAVEN_EXIT_CODE=$result" |
-            Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-
-          # Allow PDF and email steps to execute
+          set +e
+          mvn -B -ntp clean verify \
+            org.sonarsource.scanner.maven:sonar-maven-plugin:5.1.0.4751:sonar \
+            -Dsonar.host.url="$SONAR_HOST_URL" \
+            -Dsonar.token="$SONAR_TOKEN" \
+            -Dsonar.projectKey="$SONAR_PROJECT_KEY" \
+            -Dsonar.qualitygate.wait=true
+          result=$?
+          echo "exit_code=$result" >> "$GITHUB_OUTPUT"
+          echo "MAVEN_EXIT_CODE=$result" >> "$GITHUB_ENV"
           exit 0
 
-      # 6. Generate PDF report
       - name: Generate PDF report
         if: always()
-        shell: pwsh
         env:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
           SONAR_HOST_URL: ${{ vars.SONAR_HOST_URL }}
@@ -118,10 +76,8 @@ jobs:
           GITHUB_ACTOR: ${{ github.actor }}
           GITHUB_RUN_ID: ${{ github.run_id }}
           GITHUB_SERVER_URL: ${{ github.server_url }}
-        run: |
-          python scripts/generate_report.py
+        run: python scripts/generate_report.py
 
-      # 7. Upload PDF artifact
       - name: Upload PDF as workflow artifact
         if: always()
         uses: actions/upload-artifact@v4
@@ -131,10 +87,8 @@ jobs:
           if-no-files-found: warn
           retention-days: 30
 
-      # 8. Email PDF report
       - name: Email PDF report to developer and manager
         if: always() && hashFiles('output/Code_Quality_Report.pdf') != ''
-        shell: pwsh
         env:
           SMTP_HOST: ${{ secrets.SMTP_HOST }}
           SMTP_PORT: ${{ secrets.SMTP_PORT }}
@@ -148,17 +102,14 @@ jobs:
           GITHUB_REF_NAME: ${{ github.ref_name }}
           GITHUB_RUN_ID: ${{ github.run_id }}
           GITHUB_SERVER_URL: ${{ github.server_url }}
-        run: |
-          python scripts/email_report.py
+        run: python scripts/email_report.py
 
-      # 9. Final pipeline result
       - name: Set final pipeline result
         if: always()
-        shell: pwsh
+        shell: bash
         run: |
-          if ($env:MAVEN_EXIT_CODE -ne "0") {
-            Write-Host "Build, tests, Sonar analysis or Quality Gate failed."
+          if [ "${MAVEN_EXIT_CODE:-1}" != "0" ]; then
+            echo "Build, tests, Sonar analysis or Quality Gate failed."
             exit 1
-          }
-
-          Write-Host "Build, tests, Sonar analysis and Quality Gate passed."
+          fi
+          echo "Build, tests, Sonar analysis and Quality Gate passed."
